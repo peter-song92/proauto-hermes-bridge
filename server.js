@@ -146,6 +146,98 @@ async function getFreeSlots(args) {
   return candidates.filter(slot => !overlaps(slot.start, slot.end, busy)).slice(0, 2);
 }
 
+async function createCalendarEvent(args) {
+  const token = await googleToken();
+  const slotStart = args.slot_start || args.start || args.selected_slot_start;
+  if (!slotStart) throw new Error('slot_start_required');
+
+  const start = new Date(slotStart);
+  if (Number.isNaN(start.getTime())) throw new Error('slot_start_invalid');
+
+  const end = new Date(start);
+  end.setMinutes(start.getMinutes() + Number(args.duration_minutes || 60));
+
+  const busySlots = await getBusyBetween(start, end);
+  if (busySlots.length) {
+    return {
+      reserved: false,
+      reason: 'slot_no_longer_available'
+    };
+  }
+
+  const callerName = args.caller_name || args.name || 'Caller';
+  const callerPhone = args.caller_phone || args.phone || 'unknown phone';
+  const serviceReason = args.service_reason || args.reason || 'service request';
+  const vehicle = args.vehicle || [args.vehicle_year, args.vehicle_make, args.vehicle_model].filter(Boolean).join(' ') || 'vehicle not provided';
+
+  const event = {
+    summary: `Pro Auto: ${serviceReason} - ${callerPhone}`,
+    description: [
+      `Caller: ${callerName}`,
+      `Phone: ${callerPhone}`,
+      `Vehicle: ${vehicle}`,
+      `Reason: ${serviceReason}`,
+      'Source: Vapi receptionist',
+      'Status: reserved by AI receptionist; shop may contact caller if details need adjustment.'
+    ].join('\n'),
+    start: {
+      dateTime: start.toISOString(),
+      timeZone
+    },
+    end: {
+      dateTime: end.toISOString(),
+      timeZone
+    }
+  };
+
+  const response = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(process.env.GOOGLE_CALENDAR_ID)}/events`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token.access_token}`
+    },
+    body: JSON.stringify(event)
+  });
+
+  const body = await response.text();
+  if (!response.ok) throw new Error(`google_event_insert_failed_${response.status}: ${body}`);
+
+  const created = JSON.parse(body);
+  return {
+    reserved: true,
+    eventId: created.id,
+    htmlLink: created.htmlLink,
+    start,
+    end,
+    callerName,
+    callerPhone,
+    serviceReason
+  };
+}
+
+async function getBusyBetween(start, end) {
+  const token = await googleToken();
+  const response = await fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token.access_token}`
+    },
+    body: JSON.stringify({
+      timeMin: start.toISOString(),
+      timeMax: end.toISOString(),
+      timeZone,
+      items: [{ id: process.env.GOOGLE_CALENDAR_ID }]
+    })
+  });
+
+  const body = await response.text();
+  if (!response.ok) throw new Error(`google_freebusy_failed_${response.status}: ${body}`);
+
+  const json = JSON.parse(body);
+  return json.calendars?.[process.env.GOOGLE_CALENDAR_ID]?.busy || [];
+}
+
 async function askHermes(slots, args) {
   const slotText = slots.map(slot => formatSlot(slot.start)).join(', ');
   const response = await fetch(`${process.env.HERMES_AGENT_URL}/v1/chat/completions`, {
@@ -190,6 +282,17 @@ async function sendTelegram(text) {
 
   const body = await response.text();
   if (!response.ok) throw new Error(`telegram_error_${response.status}: ${body}`);
+}
+
+async function notifyReservation(reservation) {
+  await sendTelegram([
+    'Pro Auto appointment reserved',
+    `Caller: ${reservation.callerName}`,
+    `Phone: ${reservation.callerPhone}`,
+    `Service: ${reservation.serviceReason}`,
+    `Time: ${formatSlot(reservation.start)}`,
+    `Event: ${reservation.htmlLink || reservation.eventId}`
+  ].join('\n'));
 }
 
 function deepGet(obj, path) {
@@ -286,6 +389,32 @@ async function handleVapiTools(raw, res) {
   const firstCall = calls[0] || {};
   const toolCallId = firstCall.id || body.toolCallId || 'demo';
   const args = firstCall.function?.arguments || firstCall.arguments || body.arguments || body;
+  const toolName = firstCall.function?.name || firstCall.name || body.toolName || body.name || '';
+
+  if (toolName === 'reserve_calendar_slot' || args.action === 'reserve_calendar_slot') {
+    const reservation = await createCalendarEvent(args);
+    if (!reservation.reserved) {
+      return send(res, 200, {
+        results: [{
+          toolCallId,
+          result: 'That time is no longer available. Please choose another available time.'
+        }],
+        source: 'hermes-calendar-bridge',
+        mode: 'google_calendar_reserve'
+      });
+    }
+
+    await notifyReservation(reservation);
+    return send(res, 200, {
+      results: [{
+        toolCallId,
+        result: 'I reserved that time for you. The shop may contact you if any details need adjustment.'
+      }],
+      source: 'hermes-calendar-bridge',
+      mode: 'google_calendar_reserve',
+      eventId: reservation.eventId
+    });
+  }
 
   const slots = await getFreeSlots(args);
   const result = slots.length
