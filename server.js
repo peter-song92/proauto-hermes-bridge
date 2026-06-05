@@ -157,7 +157,7 @@ async function askHermes(slots, args) {
     body: JSON.stringify({
       model: 'hermes-agent',
       messages: [
-        { role: 'system', content: 'You are Hermes for Pro Auto Repair scheduling. Never say confirmed. Use only supplied slots.' },
+        { role: 'system', content: 'You are Hermes for Pro Auto Repair scheduling. Never say confirmed. Use only supplied slots. Do not invent names, staff names, or caller names. Say "We have tentative availability" instead of naming any person.' },
         {
           role: 'user',
           content: [
@@ -165,7 +165,7 @@ async function askHermes(slots, args) {
             `Business: ${businessName}`,
             `Tool args: ${JSON.stringify(args || {})}`,
             `Available slots: ${slotText}`,
-            'Return one concise sentence. Say tentative. Say shop will confirm.'
+            'Return one concise sentence. Start with "We have tentative availability". Say shop will confirm. Do not mention Tom or any person name.'
           ].join('\n')
         }
       ]
