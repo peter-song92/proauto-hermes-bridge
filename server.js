@@ -97,6 +97,10 @@ function nextCandidates(args) {
   const wanted = JSON.stringify(args || {}).toLowerCase();
   const preferMorning = wanted.includes('morning');
   const preferAfternoon = wanted.includes('afternoon') || wanted.includes('pm');
+  const durationMinutes = Number(args?.duration_minutes || 60);
+  const intervalMinutes = 15;
+  const openHour = 9;
+  const closeHour = 17;
 
   for (let d = 1; d <= 10; d += 1) {
     const day = new Date(now);
@@ -104,13 +108,19 @@ function nextCandidates(args) {
     const weekday = day.getDay();
     if (weekday === 0 || weekday === 6) continue;
 
-    const hours = preferMorning ? [9, 10, 11] : preferAfternoon ? [13, 14, 15] : [9, 10, 11, 13, 14, 15];
+    const dayOpen = new Date(day);
+    dayOpen.setHours(openHour, 0, 0, 0);
+    const dayClose = new Date(day);
+    dayClose.setHours(closeHour, 0, 0, 0);
 
-    for (const hour of hours) {
+    for (let cursor = new Date(dayOpen); cursor < dayClose; cursor.setMinutes(cursor.getMinutes() + intervalMinutes)) {
       const start = new Date(day);
-      start.setHours(hour, hour === 9 ? 30 : 0, 0, 0);
+      start.setHours(cursor.getHours(), cursor.getMinutes(), 0, 0);
       const end = new Date(start);
-      end.setMinutes(start.getMinutes() + 60);
+      end.setMinutes(start.getMinutes() + durationMinutes);
+      if (end > dayClose) continue;
+      if (preferMorning && start.getHours() >= 12) continue;
+      if (preferAfternoon && start.getHours() < 12) continue;
       slots.push({ start, end });
     }
   }
